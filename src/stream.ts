@@ -605,6 +605,9 @@ function streamOpenCodeAttempt(
           ...options?.env,
           ...(v2 ? { PWD: sessionDir } : {}),
           OPENCODE_DISABLE_UPDATE_CHECK: "1",
+          // OpenCode 1.x waits for an npm install before loading the blocker plugin; its
+          // audit can spin for minutes resolving advisories against thousands of versions.
+          npm_config_audit: "false",
           OPENCODE_CONFIG_DIR: join(sessionDir, ".opencode"),
         },
         onStdout: async (chunk) => {

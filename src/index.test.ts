@@ -2954,6 +2954,14 @@ test("OpenCode 2 forced discovery enriches explicit paid models", async () => {
   } finally { restoreEnv("OPENCODE_PI_MODELS", previous); }
 });
 
+test("run disables npm audit so the blocker plugin's dependency install cannot stall the turn", async () => {
+  const message = await withFakeOpenCode(`
+require("node:assert/strict").equal(process.env.npm_config_audit, "false");
+process.stdout.write(JSON.stringify({ type: "text", part: { text: "audit off" } }) + "\\n");
+`, () => streamOpenCode(fakeModel(), fakeContext()).result());
+  assert.equal(message.stopReason, "stop", message.errorMessage);
+});
+
 test("OpenCode 2 run uses the isolated cwd, standalone server and model variant syntax", async () => {
   const message = await withFakeOpenCode(`
 const assert = require("node:assert/strict"), path = require("node:path");
