@@ -1,6 +1,8 @@
+import { randomBytes } from "node:crypto";
 import type { ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
-import { runCapture, usesV2Cli } from "./cli.js";
+import { DISCOVERY_TIMEOUT_MS, opencodeBin, runCapture, usesV2Cli } from "./cli.js";
 import { objectRecord } from "./json.js";
+import { runOpenCodeProcess } from "./process.js";
 import type { ModelCost, OpenCodeModelInfo } from "./types/models.js";
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;
@@ -287,6 +289,121 @@ function parseV2Models(output: string): OpenCodeModelInfo[] {
   });
 }
 
+const V2_POLL_INTERVAL_MS = 50;
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) { resolve(); return; }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => { clearTimeout(timer); resolve(); };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function discoverV1Models(): Promise<OpenCodeModelInfo[]> {
+  const result = await runCapture(["models", "opencode", "--verbose"]);
+  if (result.code !== 0) {
+    throw new Error(
+      result.stderr.trim() ||
+        `opencode models exited with code ${result.code}`,
+    );
+  }
+  return parseVerboseModels(result.stdout);
+}
+
+/**
+ * OpenCode 2's `/api/model` snapshot can precede initial plugin settlement, so
+ * a single `opencode api --standalone` call may return an empty list. Boot an
+ * ephemeral loopback server and poll until `opencode` models arrive.
+ */
+async function discoverV2Models(): Promise<OpenCodeModelInfo[]> {
+  const password = randomBytes(24).toString("hex");
+  const auth = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
+  const controller = new AbortController();
+  const deadline = Date.now() + DISCOVERY_TIMEOUT_MS;
+  let stdout = "";
+  let polling = false;
+  let discovered: OpenCodeModelInfo[] | undefined;
+
+  const poll = async (baseUrl: string) => {
+    let lastError: unknown;
+    while (!controller.signal.aborted && Date.now() < deadline) {
+      try {
+        const res = await fetch(`${baseUrl}/api/model`, {
+          headers: { Authorization: auth },
+          signal: controller.signal,
+        });
+        if (res.status === 503) {
+          await sleep(V2_POLL_INTERVAL_MS, controller.signal);
+          continue;
+        }
+        if (!res.ok) {
+          throw new Error(`opencode /api/model returned HTTP ${res.status}`);
+        }
+        const parsed = parseV2Models(await res.text());
+        if (parsed.length > 0) {
+          discovered = parsed;
+          controller.abort();
+          return;
+        }
+        lastError = undefined;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof Error && error.message.startsWith("opencode /api/model returned HTTP")) {
+          throw error;
+        }
+        lastError = error;
+      }
+      await sleep(V2_POLL_INTERVAL_MS, controller.signal);
+    }
+    if (!discovered) {
+      if (lastError instanceof Error) throw lastError;
+      controller.abort();
+    }
+  };
+
+  try {
+    const result = await runOpenCodeProcess(
+      opencodeBin(),
+      ["serve", "--hostname", "127.0.0.1", "--port", "0"],
+      {
+        timeoutMs: DISCOVERY_TIMEOUT_MS,
+        signal: controller.signal,
+        env: {
+          ...process.env,
+          OPENCODE_DISABLE_UPDATE_CHECK: "1",
+          OPENCODE_SERVER_PASSWORD: password,
+          OPENCODE_SERVER_USERNAME: "opencode",
+        },
+        onStdout: async (chunk) => {
+          if (polling) return;
+          stdout += chunk;
+          const match = /server listening on (http:\/\/127\.0\.0\.1:\d+)\b/.exec(stdout);
+          if (!match) return;
+          polling = true;
+          await poll(match[1]);
+        },
+      },
+    );
+    if (discovered) return discovered;
+    if (result.code !== 0) {
+      throw new Error(
+        result.stderr.trim() || `opencode serve exited with code ${result.code}`,
+      );
+    }
+    return [];
+  } catch (error) {
+    if (discovered) return discovered;
+    if (controller.signal.aborted && polling) return [];
+    throw error;
+  } finally {
+    controller.abort();
+  }
+}
+
 export async function discoverModels(opts?: {
   forceDiscovery?: boolean;
 }): Promise<{
@@ -311,18 +428,9 @@ export async function discoverModels(opts?: {
   }
 
   try {
-    const v2 = await usesV2Cli();
-    const result = await runCapture(v2
-      ? ["api", "--standalone", "get", "/api/model"]
-      : ["models", "opencode", "--verbose"]);
-    if (result.code !== 0) {
-      throw new Error(
-        result.stderr.trim() ||
-          `opencode models exited with code ${result.code}`,
-      );
-    }
-
-    const metadata = v2 ? parseV2Models(result.stdout) : parseVerboseModels(result.stdout);
+    const metadata = (await usesV2Cli())
+      ? await discoverV2Models()
+      : await discoverV1Models();
     if (metadata.length === 0) {
       throw new Error("opencode model discovery returned no metadata");
     }

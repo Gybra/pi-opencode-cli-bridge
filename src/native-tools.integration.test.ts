@@ -12,6 +12,8 @@ import test from "node:test";
 import { createBashToolDefinition, createReadToolDefinition, createWriteToolDefinition } from "@earendil-works/pi-coding-agent";
 import { validateToolCall } from "@earendil-works/pi-ai";
 import type { Api, Model, SimpleStreamOptions, Tool } from "@earendil-works/pi-ai";
+import { cliVersions } from "./cli.js";
+import { discoverModels } from "./models.js";
 import { cleanupPiSessionState } from "./sessions.js";
 import { streamOpenCode } from "./stream.js";
 
@@ -163,6 +165,30 @@ function isolatedEnv(home: string, port: number): Record<string, string> {
 
 test("real OpenCode CLI version matches the pinned integration target", () => {
   assert.ok(version && ["1.19.0", "2.5.1"].includes(version), "set OPENCODE_PI_INTEGRATION_BIN to OpenCode 1.19.0 or 2.5.1");
+});
+
+test("discoverModels returns real free opencode models with metadata", { timeout: 30_000 }, async () => {
+  const previousBin = process.env.OPENCODE_PI_BIN;
+  const previousModels = process.env.OPENCODE_PI_MODELS;
+  process.env.OPENCODE_PI_BIN = realBin;
+  delete process.env.OPENCODE_PI_MODELS;
+  cliVersions.clear();
+  try {
+    const { models, error } = await discoverModels({ forceDiscovery: true });
+    assert.equal(error, undefined, `discovery fell back: ${error}`);
+    assert.ok(models.length > 0, "expected at least one free opencode model");
+    for (const model of models) {
+      assert.match(model.id, /^opencode\//);
+      assert.equal(model.cost.input, 0);
+      assert.equal(model.cost.output, 0);
+    }
+  } finally {
+    if (previousBin === undefined) delete process.env.OPENCODE_PI_BIN;
+    else process.env.OPENCODE_PI_BIN = previousBin;
+    if (previousModels === undefined) delete process.env.OPENCODE_PI_MODELS;
+    else process.env.OPENCODE_PI_MODELS = previousModels;
+    cliVersions.clear();
+  }
 });
 
 // Pi's real tool schemas, so translated calls are checked against what Pi will validate.
