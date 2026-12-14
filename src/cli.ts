@@ -9,7 +9,7 @@ export async function usesV2Cli(): Promise<boolean> {
   return cliVersions.get(opencodeBin())?.startsWith("2.") === true;
 }
 
-const DISCOVERY_TIMEOUT_MS = 8_000;
+export const DISCOVERY_TIMEOUT_MS = 8_000;
 const STATUS_TIMEOUT_MS = 10_000;
 
 type CliStatus = {

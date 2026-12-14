@@ -2911,10 +2911,26 @@ const v2Model = {
   limit: { context: 1048576, output: 131072 }, cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
 };
 
-function v2DiscoveryScript(data: unknown): string {
+function v2DiscoveryScript(data: unknown, ...more: unknown[]): string {
+  const responses = [data, ...more];
   return `const assert = require("node:assert/strict");
-assert.deepEqual(process.argv.slice(2), ["api", "--standalone", "get", "/api/model"]);
-console.log(${JSON.stringify(JSON.stringify({ location: { directory: "/fixture" }, data }))});`;
+const http = require("node:http");
+assert.deepEqual(process.argv.slice(2), ["serve", "--hostname", "127.0.0.1", "--port", "0"]);
+assert.ok(process.env.OPENCODE_SERVER_PASSWORD, "missing OPENCODE_SERVER_PASSWORD");
+const expectedAuth = "Basic " + Buffer.from((process.env.OPENCODE_SERVER_USERNAME || "opencode") + ":" + process.env.OPENCODE_SERVER_PASSWORD).toString("base64");
+const responses = ${JSON.stringify(responses)};
+let index = 0;
+const server = http.createServer((req, res) => {
+  assert.equal(req.headers.authorization, expectedAuth);
+  assert.equal(req.url, "/api/model");
+  const payload = responses[Math.min(index++, responses.length - 1)];
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify({ location: { directory: "/fixture" }, data: payload }));
+});
+server.listen(0, "127.0.0.1", () => {
+  console.log("server listening on http://127.0.0.1:" + server.address().port);
+});
+process.on("SIGTERM", () => server.close(() => process.exit(0)));`;
 }
 
 test("OpenCode 2 discovery reads metadata and excludes paid, tiered, disabled and foreign models", async () => {
@@ -2951,6 +2967,20 @@ test("OpenCode 2 forced discovery enriches explicit paid models", async () => {
     assert.equal(error, undefined);
     assert.deepEqual(models[0]?.cost, { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 });
     assert.equal(models[0]?.image, true);
+  } finally { restoreEnv("OPENCODE_PI_MODELS", previous); }
+});
+
+test("OpenCode 2 discovery polls until opencode provider models settle", async () => {
+  const previous = process.env.OPENCODE_PI_MODELS;
+  delete process.env.OPENCODE_PI_MODELS;
+  try {
+    const { models, error } = await withFakeOpenCode(v2DiscoveryScript(
+      [],
+      [{ ...v2Model, providerID: "opencode-go" }],
+      [v2Model],
+    ), () => discoverModels(), "opencode v2.5.1");
+    assert.equal(error, undefined);
+    assert.deepEqual(models.map(m => m.id), ["opencode/vision-free"]);
   } finally { restoreEnv("OPENCODE_PI_MODELS", previous); }
 });
 
