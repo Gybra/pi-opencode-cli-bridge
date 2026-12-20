@@ -47,6 +47,7 @@ type TurnLog = {
   stepNativeCalls: (ParsedToolCall | undefined)[];
   nativeCalls: ParsedToolCall[] | undefined;
   opencodeError: string | undefined;
+  emptyResponseError: boolean;
   finishReason: "stop" | "length";
 };
 
@@ -236,7 +237,14 @@ async function handleOpenCodeLine(
       typeof message === "string" && message.trim()
         ? message.trim()
         : safeJson(event);
-    log.stderr = (log.stderr + `\n${log.opencodeError}`).slice(-STDERR_LIMIT);
+    // OpenCode 2.6.5+ emits `empty-response` and exits 1 when internal continuations
+    // still yield no visible text; let decideTurn handle recovery or error reporting.
+    if (error?.type === "empty-response") {
+      log.emptyResponseError = true;
+    } else {
+      log.emptyResponseError = false;
+      log.stderr = (log.stderr + `\n${log.opencodeError}`).slice(-STDERR_LIMIT);
+    }
   }
 }
 
@@ -492,6 +500,7 @@ function streamOpenCodeAttempt(
       stepNativeCalls: [],
       nativeCalls: undefined,
       opencodeError: undefined,
+      emptyResponseError: false,
       finishReason: "stop",
     };
 
@@ -624,11 +633,11 @@ function streamOpenCodeAttempt(
       });
       if (result) {
         log.stderr = (log.stderr + result.stderr).slice(-STDERR_LIMIT);
-        if (result.code !== 0) {
+        if (result.code !== 0 && !log.emptyResponseError) {
           throw new Error(log.stderr.trim() || `opencode exited with code ${result.code}`);
         }
       }
-      if (log.opencodeError) throw new Error(log.opencodeError);
+      if (log.opencodeError && !log.emptyResponseError) throw new Error(log.opencodeError);
 
       const decision = decideTurn({ log, allowedToolNames, allowRecovery });
       if (decision.kind !== "success") {
