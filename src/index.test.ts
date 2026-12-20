@@ -901,7 +901,7 @@ const reasoningOnlyEvents = [
   { type: "step_finish", part: { tokens: { total: 10, input: 6, output: 4 } } },
 ];
 
-function recoveryScript(capturePath: string, nextEvents: unknown[], firstEvents?: unknown[]): string {
+function recoveryScript(capturePath: string, nextEvents: unknown[], firstEvents?: unknown[], firstExitCode = 0): string {
   return `
 const fs = require("node:fs");
 if (process.argv[2] !== "run") process.exit(0);
@@ -918,6 +918,7 @@ process.stdin.on("end", () => {
     { type: "step_finish", part: { tokens: { total: 10, input: 6, output: 4 } } },
   ] : ${JSON.stringify(nextEvents)};
   for (const event of events) process.stdout.write(JSON.stringify({ ...event, sessionID: "ses-native-" + previous }) + "\\n");
+  if (previous === 0 && ${firstExitCode} !== 0) process.exit(${firstExitCode});
 });`;
 }
 
@@ -1564,6 +1565,51 @@ for (const version of ["1.19.0", "2.0.30"]) {
     }
   });
 }
+
+test("OpenCode 2.6.5+ empty-response error still triggers recovery for blocked native tools and reasoning-only output", async () => {
+  const emptyError = { type: "error", error: { type: "empty-response", message: "Response remained empty after two continuations" } };
+  for (const [label, firstEvents] of [
+    ["blocked native tool", [
+      { type: "tool_use", part: { tool: "grep", state: { status: "error", input: { pattern: "needle" } } } },
+      { type: "step_finish", part: { tokens: { total: 10, input: 6, output: 4 } } },
+      emptyError,
+    ]],
+    ["reasoning-only", [...reasoningOnlyEvents, emptyError]],
+  ] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "pi-empty-response-recovery-"));
+    const capture = join(dir, "calls.jsonl");
+    try {
+      await withFakeOpenCode(recoveryScript(capture, nativeRecoveryEvents, [...firstEvents], 1), async () => {
+        const message = await streamOpenCode(fakeModel(), userContext(["Search"], ["bash"])).result();
+        assert.equal(message.stopReason, "toolUse", `${label}: ${message.errorMessage}`);
+        assert.deepEqual(message.content.map(c => c.type === "toolCall" ? { name: c.name, arguments: c.arguments } : c), [
+          { name: "bash", arguments: { command: "rg needle ." } },
+        ]);
+        assert.equal(readInvocations(capture).length, 2, label);
+      }, "2.6.6");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("OpenCode 2.6.5+ empty-response error with no recoverable output still fails as an error", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-empty-response-error-"));
+  const capture = join(dir, "calls.jsonl");
+  try {
+    await withFakeOpenCode(recoveryScript(capture, nativeRecoveryEvents, [
+      { type: "step_finish", part: { tokens: { total: 0, input: 0, output: 0 } } },
+      { type: "error", error: { type: "empty-response", message: "Response remained empty after two continuations" } },
+    ], 1), async () => {
+      const message = await streamOpenCode(fakeModel(), userContext(["Hi"], ["bash"])).result();
+      assert.equal(message.stopReason, "error");
+      assert.match(message.errorMessage ?? "", /empty assistant response/i);
+      assert.equal(readInvocations(capture).length, 1);
+    }, "2.6.6");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 for (const version of ["1.19.0", "2.0.30"]) {
   for (const reasoning of [undefined, "off", "high"] as const) {

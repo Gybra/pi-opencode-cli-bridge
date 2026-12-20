@@ -22,7 +22,7 @@ const version = /\d+\.\d+\.\d+/.exec(execFileSync(realBin, ["--version"], { enco
 const isV2 = version?.startsWith("2.") === true;
 const shellTool = isV2 ? "shell" : "bash";
 
-type Recorded = { tools: string[]; toolResults: string[]; messages: string };
+type Recorded = { tools: string[]; toolResults: string[]; userMessages: number; messages: string };
 type Scenario = "side-effects" | "grep-recovery" | "reasoning-recovery" | "reasoning-answer" | "mixed-dsml" | "invalid-json" | "native-alternative" | "native-no-alternative";
 
 /** OpenAI-compatible SSE fixture for blocked native calls and Pi-tool recovery. */
@@ -45,8 +45,9 @@ async function startFixture(scenario: Scenario) {
     const toolResults = (request.messages ?? [])
       .filter((message) => message.role === "tool")
       .map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content));
+    const userMessages = (request.messages ?? []).filter((message) => message.role === "user").length;
     const messages = JSON.stringify(request.messages ?? []);
-    requests.push({ tools, toolResults, messages });
+    requests.push({ tools, toolResults, userMessages, messages });
 
     const base = { id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "model" };
     const send = (choices: unknown[]) => res.write(`data: ${JSON.stringify({ ...base, choices })}\n\n`);
@@ -272,7 +273,8 @@ for (const reasoning of [undefined, "off", "high"] as const) {
     for (const call of calls) validateToolCall(tools, call);
     assert.deepEqual(calls[0]!.arguments, { command: "curl -I https://example.com" });
     assert.equal(calls[0]!.name, "bash");
-    assert.equal(requests.filter(request => request.tools.includes("write")).length, 2);
+    // Count fresh sessions (1 user message), ignoring OpenCode 2.6.5+ internal continuations.
+    assert.equal(requests.filter(request => request.tools.includes("write") && request.userMessages === 1).length, 2);
     assert.ok(requests.some(request => request.messages.includes("Your previous attempt ended with reasoning only")));
     assert.ok(observed.includes("reasoning"));
   });
