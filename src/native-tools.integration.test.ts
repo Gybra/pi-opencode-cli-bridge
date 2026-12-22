@@ -1,5 +1,5 @@
 // Runs the real OpenCode CLI against a local OpenAI-compatible fixture that asks
-// for native side effects. Needs OpenCode 1.19.0 or 2.6.6: set OPENCODE_PI_INTEGRATION_BIN
+// for native side effects. Needs OpenCode 1.19.0 or 2.6.7: set OPENCODE_PI_INTEGRATION_BIN
 // or put `opencode` on PATH. No network access or credentials are used.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -165,7 +165,7 @@ function isolatedEnv(home: string, port: number): Record<string, string> {
 }
 
 test("real OpenCode CLI version matches the pinned integration target", () => {
-  assert.ok(version && ["1.19.0", "2.6.6"].includes(version), "set OPENCODE_PI_INTEGRATION_BIN to OpenCode 1.19.0 or 2.6.6");
+  assert.ok(version && ["1.19.0", "2.6.7"].includes(version), "set OPENCODE_PI_INTEGRATION_BIN to OpenCode 1.19.0 or 2.6.7");
 });
 
 test("discoverModels returns real free opencode models with metadata", { timeout: 30_000 }, async () => {
