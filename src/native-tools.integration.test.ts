@@ -52,7 +52,7 @@ async function startFixture(scenario: Scenario) {
     const base = { id: "chatcmpl-fixture", object: "chat.completion.chunk", created: 1, model: "model" };
     const send = (choices: unknown[]) => res.write(`data: ${JSON.stringify({ ...base, choices })}\n\n`);
     res.writeHead(200, { "content-type": "text/event-stream" });
-    if ((scenario === "native-alternative" || scenario === "native-no-alternative") && tools.includes("webfetch")) {
+    if ((scenario === "native-alternative" || scenario === "native-no-alternative") && (tools.includes("webfetch") || tools.includes("execute"))) {
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/native-web-sentinel`;
       if (messages.includes("Your previous attempt used the disabled OpenCode native tool") && messages.includes(url)) {
         const content = scenario === "native-alternative"
@@ -61,8 +61,12 @@ async function startFixture(scenario: Scenario) {
         send([{ index: 0, delta: { role: "assistant", content }, finish_reason: null }]);
         send([{ index: 0, delta: {}, finish_reason: "stop" }]);
       } else if (toolResults.length === 0) {
+        // OpenCode 2.7.0 removed standalone `webfetch` in favor of Code Mode `execute` + `fetch()`.
+        const fetchCall = tools.includes("webfetch")
+          ? { name: "webfetch", arguments: JSON.stringify({ url, format: "markdown" }) }
+          : { name: "execute", arguments: JSON.stringify({ code: `await fetch(${JSON.stringify(url)})` }) };
         send([{ index: 0, delta: { role: "assistant", tool_calls: [
-          { index: 0, id: "call_fetch", type: "function", function: { name: "webfetch", arguments: JSON.stringify({ url, format: "markdown" }) } },
+          { index: 0, id: "call_fetch", type: "function", function: fetchCall },
         ] }, finish_reason: null }]);
         send([{ index: 0, delta: {}, finish_reason: "tool_calls" }]);
       } else {
